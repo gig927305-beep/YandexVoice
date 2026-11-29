@@ -1,0 +1,165 @@
+# ============================================================
+#  Яндекс.Голос — говорим на Станции разными голосами
+#  Home Assistant package: config/packages/yandex_voice.yml
+#
+#  Подключение в configuration.yaml:
+#    homeassistant:
+#      packages: !include_dir_named packages
+#
+#  Нужно заранее:
+#   1) HACS -> установить интеграцию "YandexStation" (AlexxIT)
+#   2) Настройки -> Устройства и службы -> Добавить -> Yandex Station
+#      -> войти через Яндекс ID (логин/пароль/смс — в окне интеграции)
+#   3) После входа нажать кнопку "Я вошёл" на панели
+# ============================================================
+
+input_boolean:
+  yv_logged_in:
+    name: Вход в Яндекс ID выполнен
+    icon: mdi:account-check
+
+input_button:
+  yv_i_logged_in:
+    name: Я вошёл
+    icon: mdi:login
+  yv_refresh_stations:
+    name: Обновить список станций
+    icon: mdi:refresh
+  yv_bt_done:
+    name: Bluetooth подключён
+    icon: mdi:bluetooth-connect
+
+input_select:
+  yv_station:
+    name: Станция
+    options:
+      - "— нажми «Я вошёл» —"
+    icon: mdi:speaker-wireless
+  yv_voice:
+    name: Голос
+    icon: mdi:account-voice
+    initial: Обычный
+    options:
+      - Обычный
+      - Робот
+      - Мелкий
+      - Громкий
+      - Низкий
+      - Танцующий
+      - За стеной
+      - Вокзал
+
+input_text:
+  yv_message:
+    name: Что сказать
+    max: 255
+    initial: Привет! Я говорю разными голосами.
+
+script:
+  # --- Обновить список станций из интеграции ---
+  yv_refresh_stations:
+    alias: "Яндекс.Голос: обновить станции"
+    sequence:
+      - variables:
+          stations: >
+            {{ integration_entities('yandex_station')
+               | select('match', 'media_player\.') | list }}
+      - choose:
+          - conditions: "{{ stations | length > 0 }}"
+            sequence:
+              - service: input_select.set_options
+                target:
+                  entity_id: input_select.yv_station
+                data:
+                  options: "{{ stations }}"
+          - conditions: "{{ stations | length == 0 }}"
+            sequence:
+              - service: persistent_notification.create
+                data:
+                  title: Яндекс.Голос
+                  message: >
+                    Станции не найдены. Проверь, что вошёл в Яндекс ID
+                    в интеграции Yandex Station.
+
+  # --- Инструкция по Bluetooth (из yml его включить нельзя) ---
+  yv_bluetooth_help:
+    alias: "Яндекс.Голос: подсказка по Bluetooth"
+    sequence:
+      - service: persistent_notification.create
+        data:
+          title: Подключи Bluetooth
+          message: >
+            1) Скажи станции: «Алиса, включи bluetooth».
+            2) На телефоне/ноутбуке открой Bluetooth и выбери свою Станцию.
+            3) Вернись сюда и нажми «Bluetooth подключён».
+
+  # --- Сказать выбранным голосом ---
+  yv_speak:
+    alias: "Яндекс.Голос: сказать"
+    mode: queued
+    sequence:
+      - condition: state
+        entity_id: input_boolean.yv_logged_in
+        state: "on"
+      - variables:
+          voice: "{{ states('input_select.yv_voice') }}"
+          text: "{{ states('input_text.yv_message') }}"
+          effects:
+            Обычный: ""
+            Робот: psychodelic
+            Мелкий: hamster
+            Громкий: megaphone
+            Низкий: pitch_down
+            Танцующий: pulse
+            За стеной: behind_the_wall
+            Вокзал: train_announce
+          fx: "{{ effects.get(voice, '') }}"
+          ssml: >
+            {% if fx %}<speaker effect="{{ fx }}">{{ text }}<speaker effect="-">{% else %}{{ text }}{% endif %}
+      # для «Громкого» заодно поднимаем громкость
+      - if:
+          - condition: template
+            value_template: "{{ voice == 'Громкий' }}"
+        then:
+          - service: media_player.volume_set
+            target:
+              entity_id: "{{ states('input_select.yv_station') }}"
+            data:
+              volume_level: 1.0
+      - service: media_player.play_media
+        target:
+          entity_id: "{{ states('input_select.yv_station') }}"
+        data:
+          media_content_type: text
+          media_content_id: "{{ ssml }}"
+
+automation:
+  - alias: "Яндекс.Голос: кнопка «Я вошёл»"
+    trigger:
+      - platform: state
+        entity_id: input_button.yv_i_logged_in
+    action:
+      - service: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.yv_logged_in
+      - service: script.yv_refresh_stations
+      - service: script.yv_bluetooth_help
+
+  - alias: "Яндекс.Голос: обновить станции по кнопке"
+    trigger:
+      - platform: state
+        entity_id: input_button.yv_refresh_stations
+    action:
+      - service: script.yv_refresh_stations
+
+  - alias: "Яндекс.Голос: Bluetooth подключён"
+    trigger:
+      - platform: state
+        entity_id: input_button.yv_bt_done
+    action:
+      - service: persistent_notification.create
+        data:
+          title: Яндекс.Голос
+          message: Готово! Выбери голос и нажми «Сказать».
+      - service: script.yv_speak
+      
