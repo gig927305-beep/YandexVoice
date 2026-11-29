@@ -1,165 +1,521 @@
-# ============================================================
-#  Яндекс.Голос — говорим на Станции разными голосами
-#  Home Assistant package: config/packages/yandex_voice.yml
-#
-#  Подключение в configuration.yaml:
-#    homeassistant:
-#      packages: !include_dir_named packages
-#
-#  Нужно заранее:
-#   1) HACS -> установить интеграцию "YandexStation" (AlexxIT)
-#   2) Настройки -> Устройства и службы -> Добавить -> Yandex Station
-#      -> войти через Яндекс ID (логин/пароль/смс — в окне интеграции)
-#   3) После входа нажать кнопку "Я вошёл" на панели
-# ============================================================
+# Яндекс Голос — сборка Android-приложения (APK)
+# Этот файл сам создаёт весь проект и собирает приложение.
+# Лежит в: .github/workflows/YandexVoice.yml
+name: Build YandexVoice APK
 
-input_boolean:
-  yv_logged_in:
-    name: Вход в Яндекс ID выполнен
-    icon: mdi:account-check
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
-input_button:
-  yv_i_logged_in:
-    name: Я вошёл
-    icon: mdi:login
-  yv_refresh_stations:
-    name: Обновить список станций
-    icon: mdi:refresh
-  yv_bt_done:
-    name: Bluetooth подключён
-    icon: mdi:bluetooth-connect
+permissions:
+  contents: write
 
-input_select:
-  yv_station:
-    name: Станция
-    options:
-      - "— нажми «Я вошёл» —"
-    icon: mdi:speaker-wireless
-  yv_voice:
-    name: Голос
-    icon: mdi:account-voice
-    initial: Обычный
-    options:
-      - Обычный
-      - Робот
-      - Мелкий
-      - Громкий
-      - Низкий
-      - Танцующий
-      - За стеной
-      - Вокзал
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-input_text:
-  yv_message:
-    name: Что сказать
-    max: 255
-    initial: Привет! Я говорю разными голосами.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
-script:
-  # --- Обновить список станций из интеграции ---
-  yv_refresh_stations:
-    alias: "Яндекс.Голос: обновить станции"
-    sequence:
-      - variables:
-          stations: >
-            {{ integration_entities('yandex_station')
-               | select('match', 'media_player\.') | list }}
-      - choose:
-          - conditions: "{{ stations | length > 0 }}"
-            sequence:
-              - service: input_select.set_options
-                target:
-                  entity_id: input_select.yv_station
-                data:
-                  options: "{{ stations }}"
-          - conditions: "{{ stations | length == 0 }}"
-            sequence:
-              - service: persistent_notification.create
-                data:
-                  title: Яндекс.Голос
-                  message: >
-                    Станции не найдены. Проверь, что вошёл в Яндекс ID
-                    в интеграции Yandex Station.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
 
-  # --- Инструкция по Bluetooth (из yml его включить нельзя) ---
-  yv_bluetooth_help:
-    alias: "Яндекс.Голос: подсказка по Bluetooth"
-    sequence:
-      - service: persistent_notification.create
-        data:
-          title: Подключи Bluetooth
-          message: >
-            1) Скажи станции: «Алиса, включи bluetooth».
-            2) На телефоне/ноутбуке открой Bluetooth и выбери свою Станцию.
-            3) Вернись сюда и нажми «Bluetooth подключён».
+      - name: Create project files
+        run: |
+          mkdir -p app/src/main/java/com/yandexvoice/app
+          cat > settings.gradle.kts <<'EOF_YV_FILE'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "YandexVoice"
+          include(":app")
+          EOF_YV_FILE
+          cat > build.gradle.kts <<'EOF_YV_FILE'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_YV_FILE
+          cat > gradle.properties <<'EOF_YV_FILE'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF_YV_FILE
+          cat > app/build.gradle.kts <<'EOF_YV_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
 
-  # --- Сказать выбранным голосом ---
-  yv_speak:
-    alias: "Яндекс.Голос: сказать"
-    mode: queued
-    sequence:
-      - condition: state
-        entity_id: input_boolean.yv_logged_in
-        state: "on"
-      - variables:
-          voice: "{{ states('input_select.yv_voice') }}"
-          text: "{{ states('input_text.yv_message') }}"
-          effects:
-            Обычный: ""
-            Робот: psychodelic
-            Мелкий: hamster
-            Громкий: megaphone
-            Низкий: pitch_down
-            Танцующий: pulse
-            За стеной: behind_the_wall
-            Вокзал: train_announce
-          fx: "{{ effects.get(voice, '') }}"
-          ssml: >
-            {% if fx %}<speaker effect="{{ fx }}">{{ text }}<speaker effect="-">{% else %}{{ text }}{% endif %}
-      # для «Громкого» заодно поднимаем громкость
-      - if:
-          - condition: template
-            value_template: "{{ voice == 'Громкий' }}"
-        then:
-          - service: media_player.volume_set
-            target:
-              entity_id: "{{ states('input_select.yv_station') }}"
-            data:
-              volume_level: 1.0
-      - service: media_player.play_media
-        target:
-          entity_id: "{{ states('input_select.yv_station') }}"
-        data:
-          media_content_type: text
-          media_content_id: "{{ ssml }}"
+          android {
+              namespace = "com.yandexvoice.app"
+              compileSdk = 34
 
-automation:
-  - alias: "Яндекс.Голос: кнопка «Я вошёл»"
-    trigger:
-      - platform: state
-        entity_id: input_button.yv_i_logged_in
-    action:
-      - service: input_boolean.turn_on
-        target:
-          entity_id: input_boolean.yv_logged_in
-      - service: script.yv_refresh_stations
-      - service: script.yv_bluetooth_help
+              defaultConfig {
+                  applicationId = "com.yandexvoice.app"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
 
-  - alias: "Яндекс.Голос: обновить станции по кнопке"
-    trigger:
-      - platform: state
-        entity_id: input_button.yv_refresh_stations
-    action:
-      - service: script.yv_refresh_stations
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          EOF_YV_FILE
+          cat > app/src/main/AndroidManifest.xml <<'EOF_YV_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-  - alias: "Яндекс.Голос: Bluetooth подключён"
-    trigger:
-      - platform: state
-        entity_id: input_button.yv_bt_done
-    action:
-      - service: persistent_notification.create
-        data:
-          title: Яндекс.Голос
-          message: Готово! Выбери голос и нажми «Сказать».
-      - service: script.yv_speak
-      
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.TTS_SERVICE" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:label="Яндекс Голос"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_YV_FILE
+          cat > app/src/main/java/com/yandexvoice/app/MainActivity.kt <<'EOF_YV_FILE'
+          package com.yandexvoice.app
+
+          import android.Manifest
+          import android.app.Activity
+          import android.bluetooth.BluetoothManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.media.AudioAttributes
+          import android.media.AudioDeviceInfo
+          import android.media.AudioManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.speech.RecognizerIntent
+          import android.speech.tts.TextToSpeech
+          import android.view.View
+          import android.view.ViewGroup
+          import android.webkit.CookieManager
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.ArrayAdapter
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.RadioButton
+          import android.widget.RadioGroup
+          import android.widget.ScrollView
+          import android.widget.Spinner
+          import android.widget.TextView
+          import android.widget.Toast
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.util.Locale
+          import kotlin.concurrent.thread
+
+          class Voice(
+              val name: String,
+              val pitch: Float,
+              val rate: Float,
+              val volume: Float,
+              val perWord: Boolean = false,
+              val pitch2: Float? = null,
+              val gapMs: Long = 0,
+              val maxVolume: Boolean = false
+          )
+
+          class MainActivity : Activity() {
+
+              private val voices = listOf(
+                  Voice("Обычный", 1.0f, 1.0f, 0.8f),
+                  Voice("Робот", 0.5f, 0.85f, 0.9f, perWord = true, gapMs = 90),
+                  Voice("Мелкий", 2.0f, 1.25f, 0.8f),
+                  Voice("Громкий", 1.0f, 0.95f, 1.0f, maxVolume = true),
+                  Voice("Низкий (бас)", 0.4f, 0.85f, 0.9f),
+                  Voice("Танцующий", 0.8f, 1.3f, 0.9f, perWord = true, pitch2 = 1.7f, gapMs = 160),
+                  Voice("Шёпот", 1.1f, 0.9f, 0.25f)
+              )
+
+              private var tts: TextToSpeech? = null
+              private var ttsReady = false
+
+              private lateinit var step1: View
+              private lateinit var step2: View
+              private lateinit var step3: View
+              private lateinit var web: WebView
+              private lateinit var stationSpinner: Spinner
+              private lateinit var stationHint: TextView
+              private lateinit var btStatus: TextView
+              private lateinit var voiceGroup: RadioGroup
+              private lateinit var input: EditText
+
+              private val loginUrl = "https://passport.yandex.ru/auth?retpath=https%3A%2F%2Fyandex.ru"
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val root = FrameLayout(this)
+                  step1 = buildStep1()
+                  step2 = buildStep2()
+                  step3 = buildStep3()
+                  root.addView(step1)
+                  root.addView(step2)
+                  root.addView(step3)
+                  setContentView(root)
+                  initTts()
+                  if (hasLogin()) {
+                      show(2)
+                      loadYandexStations()
+                  } else {
+                      show(1)
+                  }
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  if (::btStatus.isInitialized) updateBtStatus()
+              }
+
+              override fun onDestroy() {
+                  tts?.stop()
+                  tts?.shutdown()
+                  super.onDestroy()
+              }
+
+              // ---------- UI ----------
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun label(s: String, size: Float = 16f): TextView = TextView(this).apply {
+                  text = s
+                  textSize = size
+                  setPadding(dp(16), dp(8), dp(16), dp(8))
+              }
+
+              private fun button(s: String, onClick: () -> Unit): Button = Button(this).apply {
+                  text = s
+                  setOnClickListener { onClick() }
+              }
+
+              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+              private fun show(n: Int) {
+                  step1.visibility = if (n == 1) View.VISIBLE else View.GONE
+                  step2.visibility = if (n == 2) View.VISIBLE else View.GONE
+                  step3.visibility = if (n == 3) View.VISIBLE else View.GONE
+                  if (n == 2) refreshBonded()
+              }
+
+              private fun buildStep1(): View {
+                  val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  l.addView(label("Шаг 1. Войдите в Яндекс ID", 20f))
+                  web = WebView(this).apply {
+                      settings.javaScriptEnabled = true
+                      settings.domStorageEnabled = true
+                      webViewClient = WebViewClient()
+                      CookieManager.getInstance().setAcceptCookie(true)
+                      CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                      loadUrl(loginUrl)
+                  }
+                  l.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                  l.addView(button("Я вошёл") { onLoggedInClicked() })
+                  return l
+              }
+
+              private fun buildStep2(): View {
+                  val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  l.addView(label("Шаг 2. Станция и Bluetooth", 20f))
+                  stationHint = label("Станции в аккаунте: загружаю…", 14f)
+                  l.addView(stationHint)
+                  l.addView(
+                      label(
+                          "1) Скажите Станции: «Алиса, включи bluetooth»\n" +
+                              "2) Нажмите «Открыть Bluetooth» и подключитесь к своей Станции\n" +
+                              "3) Вернитесь сюда и выберите её в списке",
+                          14f
+                      )
+                  )
+                  stationSpinner = Spinner(this)
+                  l.addView(stationSpinner)
+                  l.addView(button("Открыть Bluetooth") {
+                      startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                  })
+                  l.addView(button("Обновить список") { refreshBonded() })
+                  btStatus = label("", 16f)
+                  l.addView(btStatus)
+                  l.addView(button("Готово — к голосам") { show(3) })
+                  l.addView(button("Сменить аккаунт") { logout() })
+                  return l
+              }
+
+              private fun buildStep3(): View {
+                  val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  l.addView(label("Шаг 3. Выберите голос", 20f))
+                  voiceGroup = RadioGroup(this)
+                  voices.forEachIndexed { i, v ->
+                      voiceGroup.addView(RadioButton(this).apply {
+                          text = v.name
+                          id = 100 + i
+                      })
+                  }
+                  voiceGroup.check(100)
+                  l.addView(voiceGroup)
+                  input = EditText(this).apply {
+                      hint = "Что сказать"
+                      setText("Привет! Я говорю разными голосами.")
+                  }
+                  l.addView(input)
+                  l.addView(button("Сказать") { speak(input.text.toString()) })
+                  l.addView(button("Повторять за мной (микрофон)") { listen() })
+                  l.addView(button("Остановить") { tts?.stop() })
+                  l.addView(button("← К станции") { show(2) })
+                  return ScrollView(this).apply { addView(l) }
+              }
+
+              // ---------- Яндекс ID ----------
+
+              private fun hasLogin(): Boolean {
+                  val c = CookieManager.getInstance().getCookie("https://yandex.ru")
+                  return c != null && c.contains("Session_id")
+              }
+
+              private fun onLoggedInClicked() {
+                  if (hasLogin()) {
+                      CookieManager.getInstance().flush()
+                      show(2)
+                      loadYandexStations()
+                  } else {
+                      toast("Вход не найден. Войдите в Яндекс ID на странице и нажмите снова.")
+                  }
+              }
+
+              private fun logout() {
+                  CookieManager.getInstance().removeAllCookies(null)
+                  CookieManager.getInstance().flush()
+                  web.loadUrl(loginUrl)
+                  show(1)
+              }
+
+              private fun loadYandexStations() {
+                  stationHint.text = "Станции в аккаунте: загружаю…"
+                  val cookie = CookieManager.getInstance().getCookie("https://yandex.ru") ?: ""
+                  thread {
+                      val msg = try {
+                          val c = URL("https://iot.quasar.yandex.ru/m/user/devices").openConnection() as HttpURLConnection
+                          c.connectTimeout = 8000
+                          c.readTimeout = 8000
+                          c.setRequestProperty("Cookie", cookie)
+                          c.setRequestProperty("User-Agent", "Mozilla/5.0")
+                          if (c.responseCode != 200) throw RuntimeException("HTTP " + c.responseCode)
+                          val body = c.inputStream.bufferedReader().readText()
+                          val names = mutableListOf<String>()
+                          collectSpeakers(JSONObject(body), names)
+                          if (names.isEmpty()) "Станции в аккаунте не найдены"
+                          else "Станции в аккаунте: " + names.distinct().joinToString(", ")
+                      } catch (e: Exception) {
+                          "Не удалось получить станции из аккаунта (это не мешает работе)"
+                      }
+                      runOnUiThread { stationHint.text = msg }
+                  }
+              }
+
+              private fun collectSpeakers(o: Any?, out: MutableList<String>) {
+                  when (o) {
+                      is JSONObject -> {
+                          val type = o.optString("type", "")
+                          if (type.contains("smart_speaker") && o.has("name")) out.add(o.optString("name"))
+                          val keys = o.keys()
+                          while (keys.hasNext()) collectSpeakers(o.opt(keys.next()), out)
+                      }
+                      is JSONArray -> for (i in 0 until o.length()) collectSpeakers(o.opt(i), out)
+                  }
+              }
+
+              // ---------- Bluetooth ----------
+
+              private fun isStation(n: String): Boolean {
+                  val s = n.lowercase()
+                  return s.contains("станц") || s.contains("yandex") || s.contains("яндекс") || s.contains("station")
+              }
+
+              private fun refreshBonded() {
+                  if (Build.VERSION.SDK_INT >= 31 &&
+                      checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
+                      return
+                  }
+                  val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+                  if (adapter == null || !adapter.isEnabled) {
+                      btStatus.text = "Bluetooth выключен — включите его на телефоне"
+                      setSpinner(emptyList())
+                      return
+                  }
+                  val names = try {
+                      adapter.bondedDevices.map { it.name ?: it.address }
+                  } catch (e: SecurityException) {
+                      emptyList()
+                  }
+                  setSpinner(names.sortedByDescending { isStation(it) })
+                  updateBtStatus()
+              }
+
+              override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (requestCode == 1) refreshBonded()
+              }
+
+              private fun setSpinner(list: List<String>) {
+                  stationSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, list)
+              }
+
+              private fun updateBtStatus() {
+                  val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  val bt = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                      .firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+                  btStatus.text = if (bt != null) "✅ Звук идёт на: " + bt.productName
+                  else "⚠️ Bluetooth-колонка не подключена"
+              }
+
+              // ---------- Голос ----------
+
+              private fun initTts() {
+                  tts = TextToSpeech(this) { status ->
+                      if (status == TextToSpeech.SUCCESS) {
+                          val r = tts?.setLanguage(Locale("ru", "RU"))
+                          if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                              toast("Установите русский язык в настройках синтеза речи (Google)")
+                          }
+                          tts?.setAudioAttributes(
+                              AudioAttributes.Builder()
+                                  .setUsage(AudioAttributes.USAGE_MEDIA)
+                                  .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                  .build()
+                          )
+                          ttsReady = true
+                      } else {
+                          toast("Не удалось запустить синтез речи")
+                      }
+                  }
+              }
+
+              private fun speak(text: String) {
+                  val t = tts
+                  if (t == null || !ttsReady) {
+                      toast("Синтез речи ещё не готов, попробуйте через секунду")
+                      return
+                  }
+                  if (text.isBlank()) {
+                      toast("Введите, что сказать")
+                      return
+                  }
+                  val v = voices[(voiceGroup.checkedRadioButtonId - 100).coerceIn(0, voices.size - 1)]
+                  if (v.maxVolume) {
+                      val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                      am.setStreamVolume(AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0)
+                  }
+                  t.stop()
+                  val chunks = if (v.perWord) {
+                      text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                  } else {
+                      listOf(text.trim())
+                  }
+                  chunks.forEachIndexed { i, chunk ->
+                      val p = if (v.pitch2 != null && i % 2 == 1) v.pitch2 else v.pitch
+                      t.setPitch(p)
+                      t.setSpeechRate(v.rate)
+                      val params = Bundle().apply {
+                          putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, v.volume)
+               }
+                      t.speak(chunk, TextToSpeech.QUEUE_ADD, params, "u$i")
+                      if (v.gapMs > 0) t.playSilentUtterance(v.gapMs, TextToSpeech.QUEUE_ADD, "g$i")
+                  }
+              }
+
+              private fun listen() {
+                  val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                      putExtra(RecognizerIntent.EXTRA_PROMPT, "Говорите…")
+                  }
+                  try {
+                      startActivityForResult(i, 2)
+                  } catch (e: Exception) {
+                      toast("На телефоне нет службы распознавания речи")
+                  }
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == 2 && resultCode == RESULT_OK) {
+                      val said = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                      if (!said.isNullOrBlank()) {
+                          input.setText(said)
+                          speak(said)
+                      }
+                  }
+              }
+          }
+          EOF_YV_FILE
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Save APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YandexVoice-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK in Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" \
+            app/build/outputs/apk/debug/app-debug.apk \
+            --title "Яндекс Голос #${{ github.run_number }}" \
+            --notes "Скачайте app-debug.apk и установите на телефон."
+            
