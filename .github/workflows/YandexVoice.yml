@@ -90,8 +90,6 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
               <uses-permission android:name="android.permission.INTERNET" />
-              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
               <queries>
                   <intent>
@@ -119,32 +117,33 @@ jobs:
           cat > app/src/main/java/com/yandexvoice/app/MainActivity.kt <<'EOF_YV_FILE'
           package com.yandexvoice.app
 
-          import android.Manifest
           import android.app.Activity
-          import android.bluetooth.BluetoothManager
           import android.content.Context
           import android.content.Intent
-          import android.content.pm.PackageManager
+          import android.content.res.ColorStateList
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.graphics.drawable.RippleDrawable
           import android.media.AudioAttributes
           import android.media.AudioDeviceInfo
           import android.media.AudioManager
-          import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
           import android.speech.RecognizerIntent
           import android.speech.tts.TextToSpeech
+          import android.view.Gravity
           import android.view.View
           import android.view.ViewGroup
           import android.webkit.CookieManager
           import android.webkit.WebView
           import android.webkit.WebViewClient
+          import android.widget.AdapterView
           import android.widget.ArrayAdapter
           import android.widget.Button
           import android.widget.EditText
           import android.widget.FrameLayout
           import android.widget.LinearLayout
-          import android.widget.RadioButton
-          import android.widget.RadioGroup
           import android.widget.ScrollView
           import android.widget.Spinner
           import android.widget.TextView
@@ -156,8 +155,12 @@ jobs:
           import java.util.Locale
           import kotlin.concurrent.thread
 
+          // effect  - эффект Яндекса для настоящей Алисы на Станции (пусто = обычный голос)
+          // pitch.. - настройки голоса телефона (когда вход в Яндекс ID пропущен)
           class Voice(
+              val emoji: String,
               val name: String,
+              val effect: String,
               val pitch: Float,
               val rate: Float,
               val volume: Float,
@@ -170,47 +173,68 @@ jobs:
           class MainActivity : Activity() {
 
               private val voices = listOf(
-                  Voice("Обычный", 1.0f, 1.0f, 0.8f),
-                  Voice("Робот", 0.5f, 0.85f, 0.9f, perWord = true, gapMs = 90),
-                  Voice("Мелкий", 2.0f, 1.25f, 0.8f),
-                  Voice("Громкий", 1.0f, 0.95f, 1.0f, maxVolume = true),
-                  Voice("Низкий (бас)", 0.4f, 0.85f, 0.9f),
-                  Voice("Танцующий", 0.8f, 1.3f, 0.9f, perWord = true, pitch2 = 1.7f, gapMs = 160),
-                  Voice("Шёпот", 1.1f, 0.9f, 0.25f)
+                  Voice("🙂", "Обычный", "", 1.0f, 1.0f, 0.8f),
+                  Voice("🤖", "Робот", "psychodelic", 0.5f, 0.85f, 0.9f, perWord = true, gapMs = 90),
+                  Voice("🐹", "Мелкий", "hamster", 2.0f, 1.25f, 0.8f),
+                  Voice("📢", "Громкий", "megaphone", 1.0f, 0.95f, 1.0f, maxVolume = true),
+                  Voice("🐻", "Низкий", "pitch_down", 0.4f, 0.85f, 0.9f),
+                  Voice("💃", "Танцующий", "pulse", 0.8f, 1.3f, 0.9f, perWord = true, pitch2 = 1.7f, gapMs = 160),
+                  Voice("🧱", "За стеной", "behind_the_wall", 0.9f, 0.9f, 0.35f),
+                  Voice("🚂", "Вокзал", "train_announce", 0.9f, 0.8f, 1.0f)
               )
+
+              // цвета
+              private val BG = Color.parseColor("#12121A")
+              private val CARD = Color.parseColor("#1E1E2C")
+              private val LINE = Color.parseColor("#2E2E42")
+              private val PURPLE = Color.parseColor("#7C4DFF")
+              private val PINK = Color.parseColor("#FF4081")
+              private val MUTED = Color.parseColor("#9A9AB8")
+
+              private var stations = listOf<Pair<String, String>>()
+              private var selected = 0
+              private var current = 1
+              private val chips = mutableListOf<TextView>()
 
               private var tts: TextToSpeech? = null
               private var ttsReady = false
 
-              private lateinit var step1: View
-              private lateinit var step2: View
-              private lateinit var step3: View
+              private lateinit var sStart: View
+              private lateinit var sLogin: View
+              private lateinit var sMain: View
               private lateinit var web: WebView
+              private lateinit var startState: TextView
+              private lateinit var modeChip: TextView
+              private lateinit var stationCard: View
+              private lateinit var btCard: View
               private lateinit var stationSpinner: Spinner
               private lateinit var stationHint: TextView
               private lateinit var btStatus: TextView
-              private lateinit var voiceGroup: RadioGroup
               private lateinit var input: EditText
+              private lateinit var status: TextView
 
               private val loginUrl = "https://passport.yandex.ru/auth?retpath=https%3A%2F%2Fyandex.ru"
+              private val ua = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                  "Chrome/120.0 Mobile Safari/537.36"
+
+              // ---------- старт ----------
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  window.statusBarColor = BG
+                  window.navigationBarColor = BG
                   val root = FrameLayout(this)
-                  step1 = buildStep1()
-                  step2 = buildStep2()
-                  step3 = buildStep3()
-                  root.addView(step1)
-                  root.addView(step2)
-                  root.addView(step3)
+                  root.setBackgroundColor(BG)
+                  sStart = buildStart()
+                  sLogin = buildLogin()
+                  sMain = buildMain()
+                  root.addView(sStart)
+                  root.addView(sLogin)
+                  root.addView(sMain)
                   setContentView(root)
                   initTts()
-                  if (hasLogin()) {
-                      show(2)
-                      loadYandexStations()
-                  } else {
-                      show(1)
-                  }
+                  val skipped = getSharedPreferences("yv", Context.MODE_PRIVATE).getBoolean("skip", false)
+                  if (hasLogin() || skipped) enterMain() else show(1)
               }
 
               override fun onResume() {
@@ -224,94 +248,277 @@ jobs:
                   super.onDestroy()
               }
 
-              // ---------- UI ----------
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() {
+                  if (current != 1) show(1) else super.onBackPressed()
+              }
+
+              private fun show(n: Int) {
+                  current = n
+                  sStart.visibility = if (n == 1) View.VISIBLE else View.GONE
+                  sLogin.visibility = if (n == 2) View.VISIBLE else View.GONE
+                  sMain.visibility = if (n == 3) View.VISIBLE else View.GONE
+                  if (n == 1) {
+                      startState.text = if (hasLogin()) "✅ Вы вошли в Яндекс ID" else "Вход необязателен"
+                  }
+              }
+
+              private fun enterMain() {
+                  show(3)
+                  updateMode()
+                  if (hasLogin() && stations.isEmpty()) loadStations()
+              }
+
+              // ---------- стиль ----------
 
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-              private fun label(s: String, size: Float = 16f): TextView = TextView(this).apply {
+              private fun shape(color: Int, radius: Int, stroke: Int = 0): GradientDrawable =
+                  GradientDrawable().apply {
+                      setColor(color)
+                      cornerRadius = dp(radius).toFloat()
+                      if (stroke != 0) setStroke(dp(1), stroke)
+                  }
+
+              private fun grad(c1: Int, c2: Int, radius: Int): GradientDrawable =
+                  GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(c1, c2)).apply {
+                      cornerRadius = dp(radius).toFloat()
+                  }
+
+              private fun ripple(content: GradientDrawable, radius: Int): RippleDrawable =
+                  RippleDrawable(ColorStateList.valueOf(0x44FFFFFF), content, shape(Color.WHITE, radius))
+
+              private fun lp(top: Int = 0, w: Int = ViewGroup.LayoutParams.MATCH_PARENT): LinearLayout.LayoutParams =
+                  LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) }
+
+              private fun tv(s: String, size: Float = 15f, color: Int = Color.WHITE, bold: Boolean = false): TextView =
+                  TextView(this).apply {
+                      text = s
+                      textSize = size
+                      setTextColor(color)
+                      if (bold) setTypeface(typeface, Typeface.BOLD)
+                  }
+
+              private fun primaryButton(s: String, onClick: () -> Unit): Button = Button(this).apply {
                   text = s
-                  textSize = size
-                  setPadding(dp(16), dp(8), dp(16), dp(8))
+                  isAllCaps = false
+                  textSize = 17f
+                  setTextColor(Color.WHITE)
+                  setTypeface(typeface, Typeface.BOLD)
+                  stateListAnimator = null
+                  background = ripple(grad(PURPLE, PINK, 28), 28)
+                  minHeight = dp(56)
+                  minimumHeight = dp(56)
+                  setOnClickListener { onClick() }
               }
 
-              private fun button(s: String, onClick: () -> Unit): Button = Button(this).apply {
+              private fun secondaryButton(s: String, onClick: () -> Unit): Button = Button(this).apply {
                   text = s
+                  isAllCaps = false
+                  textSize = 16f
+                  setTextColor(Color.WHITE)
+                  stateListAnimator = null
+                  background = ripple(shape(CARD, 28, LINE), 28)
+                  minHeight = dp(52)
+                  minimumHeight = dp(52)
                   setOnClickListener { onClick() }
+              }
+
+              private fun card(vararg views: View): LinearLayout = LinearLayout(this).apply {
+                  orientation = LinearLayout.VERTICAL
+                  background = shape(CARD, 20, LINE)
+                  setPadding(dp(16), dp(14), dp(16), dp(14))
+                  views.forEach { addView(it) }
               }
 
               private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
-              private fun show(n: Int) {
-                  step1.visibility = if (n == 1) View.VISIBLE else View.GONE
-                  step2.visibility = if (n == 2) View.VISIBLE else View.GONE
-                  step3.visibility = if (n == 3) View.VISIBLE else View.GONE
-                  if (n == 2) refreshBonded()
+              // ---------- экраны ----------
+
+              private fun buildStart(): View {
+                  val l = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(24), dp(56), dp(24), dp(24))
+                  }
+                  l.addView(tv("🎙️", 64f).apply { gravity = Gravity.CENTER })
+                  l.addView(tv("Яндекс Голос", 32f, Color.WHITE, true).apply { gravity = Gravity.CENTER }, lp(top = 8))
+                  l.addView(
+                      tv("Говори на Станции разными голосами", 16f, MUTED).apply { gravity = Gravity.CENTER },
+                      lp(top = 8)
+                  )
+                  startState = tv("", 14f, MUTED).apply { gravity = Gravity.CENTER }
+                  l.addView(startState, lp(top = 40))
+                  l.addView(primaryButton("Войти в Яндекс ID") { show(2) }, lp(top = 12))
+                  l.addView(secondaryButton("Пропустить — без входа") {
+                      getSharedPreferences("yv", Context.MODE_PRIVATE).edit().putBoolean("skip", true).apply()
+                      enterMain()
+                  }, lp(top = 12))
+                  l.addView(
+                      tv(
+                          "Без входа голос звучит с телефона (можно через Bluetooth-колонку). " +
+                              "После входа говорит настоящая Алиса прямо на Станции.",
+                          13f, MUTED
+                      ).apply { gravity = Gravity.CENTER },
+                      lp(top = 24)
+                  )
+                  return l
               }
 
-              private fun buildStep1(): View {
+              private fun buildLogin(): View {
                   val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                  l.addView(label("Шаг 1. Войдите в Яндекс ID", 20f))
+                  val bar = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(dp(16), dp(12), dp(16), dp(12))
+                  }
+                  bar.addView(tv("←  Назад", 16f, Color.WHITE, true).apply {
+                      setPadding(0, dp(6), dp(16), dp(6))
+                      setOnClickListener { show(1) }
+                  })
+                  bar.addView(tv("Вход в Яндекс ID", 18f, MUTED))
+                  l.addView(bar)
                   web = WebView(this).apply {
                       settings.javaScriptEnabled = true
                       settings.domStorageEnabled = true
+                      settings.userAgentString = ua
                       webViewClient = WebViewClient()
                       CookieManager.getInstance().setAcceptCookie(true)
                       CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                       loadUrl(loginUrl)
                   }
                   l.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-                  l.addView(button("Я вошёл") { onLoggedInClicked() })
+                  val bottom = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(16), dp(12), dp(16), dp(16))
+                  }
+                  bottom.addView(primaryButton("Я вошёл") { onLoggedInClicked() })
+                  l.addView(bottom)
                   return l
               }
 
-              private fun buildStep2(): View {
-                  val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                  l.addView(label("Шаг 2. Станция и Bluetooth", 20f))
-                  stationHint = label("Станции в аккаунте: загружаю…", 14f)
-                  l.addView(stationHint)
-                  l.addView(
-                      label(
-                          "1) Скажите Станции: «Алиса, включи bluetooth»\n" +
-                              "2) Нажмите «Открыть Bluetooth» и подключитесь к своей Станции\n" +
-                              "3) Вернитесь сюда и выберите её в списке",
-                          14f
-                      )
+              private fun buildMain(): View {
+                  val l = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(16), dp(32), dp(16), dp(24))
+                  }
+                  l.addView(tv("Яндекс Голос", 28f, Color.WHITE, true))
+                  modeChip = tv("", 13f, Color.WHITE, true).apply {
+                      setPadding(dp(14), dp(7), dp(14), dp(7))
+                      background = shape(Color.parseColor("#2A2150"), 20, PURPLE)
+                  }
+                  l.addView(modeChip, lp(top = 10, w = ViewGroup.LayoutParams.WRAP_CONTENT))
+
+                  // карточка станции (если вошли в Яндекс ID)
+                  stationSpinner = Spinner(this).apply {
+                      background = shape(Color.parseColor("#2A2A3E"), 12)
+                      setPadding(dp(8), dp(8), dp(8), dp(8))
+                      onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                          override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                              updateMode()
+                          }
+
+                          override fun onNothingSelected(p: AdapterView<*>?) {}
+                      }
+                  }
+                  stationHint = tv("", 13f, MUTED).apply { setPadding(0, dp(8), 0, dp(4)) }
+                  val refresh = secondaryButton("Обновить список") { loadStations() }
+                  stationCard = card(tv("Станция Алисы", 13f, MUTED, true), stationSpinner, stationHint, refresh)
+                  l.addView(stationCard, lp(top = 16))
+
+                  // карточка Bluetooth (голос с телефона)
+                  btStatus = tv("", 14f, Color.WHITE, true).apply { setPadding(0, dp(6), 0, dp(6)) }
+                  btCard = card(
+                      tv("Колонка по Bluetooth", 13f, MUTED, true),
+                      btStatus,
+                      tv("Скажите Станции: «Алиса, включи bluetooth», затем подключитесь к ней в настройках телефона.", 13f, MUTED)
+                          .apply { setPadding(0, 0, 0, dp(10)) },
+                      secondaryButton("Открыть Bluetooth") { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
                   )
-                  stationSpinner = Spinner(this)
-                  l.addView(stationSpinner)
-                  l.addView(button("Открыть Bluetooth") {
-                      startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                  })
-                  l.addView(button("Обновить список") { refreshBonded() })
-                  btStatus = label("", 16f)
-                  l.addView(btStatus)
-                  l.addView(button("Готово — к голосам") { show(3) })
-                  l.addView(button("Сменить аккаунт") { logout() })
-                  return l
+                  l.addView(btCard, lp(top = 16))
+
+                  // голоса
+                  l.addView(tv("Голос", 13f, MUTED, true), lp(top = 22))
+                  l.addView(buildVoices(), lp(top = 4))
+
+                  // текст
+                  input = EditText(this).apply {
+                      hint = "Что сказать?"
+                      setHintTextColor(MUTED)
+                      setTextColor(Color.WHITE)
+                      textSize = 17f
+                      setText("Привет! Я говорю разными голосами.")
+                      background = null
+                      minLines = 2
+                      gravity = Gravity.TOP
+                  }
+                  l.addView(card(input), lp(top = 16))
+
+                  l.addView(primaryButton("▶  Сказать") { say(input.text.toString()) }, lp(top = 16))
+                  l.addView(secondaryButton("🎤  Повторять за мной") { listen() }, lp(top = 10))
+                  status = tv("", 14f, MUTED).apply { gravity = Gravity.CENTER }
+                  l.addView(status, lp(top = 14))
+            l.addView(
+                      tv("⚙  Вход в Яндекс ID / сменить режим", 14f, MUTED).apply {
+                          gravity = Gravity.CENTER
+                          setPadding(0, dp(14), 0, dp(14))
+                          setOnClickListener { show(1) }
+                      },
+                      lp(top = 8)
+                  )
+                  return ScrollView(this).apply { addView(l) }
               }
 
-              private fun buildStep3(): View {
-                  val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                  l.addView(label("Шаг 3. Выберите голос", 20f))
-                  voiceGroup = RadioGroup(this)
+              private fun buildVoices(): View {
+                  val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  var row: LinearLayout? = null
                   voices.forEachIndexed { i, v ->
-                      voiceGroup.addView(RadioButton(this).apply {
-                          text = v.name
-                          id = 100 + i
-                      })
+                      if (i % 2 == 0) {
+                          val newRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                          row = newRow
+                          grid.addView(newRow, lp(top = 8))
+                      }
+                      val chip = tv(v.emoji + "  " + v.name, 15f, Color.WHITE, true).apply {
+                          gravity = Gravity.CENTER
+                          setPadding(dp(8), dp(16), dp(8), dp(16))
+                          setOnClickListener { selectVoice(i) }
+                      }
+                      chips.add(chip)
+                      val p = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                          .apply { setMargins(dp(4), 0, dp(4), 0) }
+                      row!!.addView(chip, p)
                   }
-                  voiceGroup.check(100)
-                  l.addView(voiceGroup)
-                  input = EditText(this).apply {
-                      hint = "Что сказать"
-                      setText("Привет! Я говорю разными голосами.")
+                  selectVoice(0)
+                  return grid
+              }
+
+              private fun selectVoice(i: Int) {
+                  selected = i
+                  chips.forEachIndexed { idx, c ->
+                      c.background = if (idx == i) grad(PURPLE, PINK, 16) else shape(CARD, 16, LINE)
+                      c.setTextColor(if (idx == i) Color.WHITE else MUTED)
                   }
-                  l.addView(input)
-                  l.addView(button("Сказать") { speak(input.text.toString()) })
-                  l.addView(button("Повторять за мной (микрофон)") { listen() })
-                  l.addView(button("Остановить") { tts?.stop() })
-                  l.addView(button("← К станции") { show(2) })
-                  return ScrollView(this).apply { addView(l) }
+              }
+
+              // ---------- режим ----------
+
+              private fun currentStation(): Pair<String, String>? =
+                  if (hasLogin()) stations.getOrNull(stationSpinner.selectedItemPosition) else null
+
+              private fun updateMode() {
+                  val st = currentStation()
+                  stationCard.visibility = if (hasLogin()) View.VISIBLE else View.GONE
+                  btCard.visibility = if (st == null) View.VISIBLE else View.GONE
+                  modeChip.text = if (st != null) "🟣  Настоящая Алиса · «" + st.first + "»"
+                  else "📱  Голос телефона"
+                  updateBtStatus()
+              }
+
+              private fun updateBtStatus() {
+                  val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  val bt = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                      .firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+                  btStatus.text = if (bt != null) "✅ Звук идёт на: " + bt.productName
+                  else "⚠️ Bluetooth-колонка не подключена"
               }
 
               // ---------- Яндекс ID ----------
@@ -324,48 +531,50 @@ jobs:
               private fun onLoggedInClicked() {
                   if (hasLogin()) {
                       CookieManager.getInstance().flush()
-                      show(2)
-                      loadYandexStations()
+                      stations = listOf()
+                      enterMain()
+                      loadStations()
                   } else {
                       toast("Вход не найден. Войдите в Яндекс ID на странице и нажмите снова.")
                   }
               }
 
-              private fun logout() {
-                  CookieManager.getInstance().removeAllCookies(null)
-                  CookieManager.getInstance().flush()
-                  web.loadUrl(loginUrl)
-                  show(1)
-              }
-
-              private fun loadYandexStations() {
-                  stationHint.text = "Станции в аккаунте: загружаю…"
-                  val cookie = CookieManager.getInstance().getCookie("https://yandex.ru") ?: ""
-                  thread {
-                      val msg = try {
-                          val c = URL("https://iot.quasar.yandex.ru/m/user/devices").openConnection() as HttpURLConnection
-                          c.connectTimeout = 8000
-                          c.readTimeout = 8000
-                          c.setRequestProperty("Cookie", cookie)
-                          c.setRequestProperty("User-Agent", "Mozilla/5.0")
-                          if (c.responseCode != 200) throw RuntimeException("HTTP " + c.responseCode)
-                          val body = c.inputStream.bufferedReader().readText()
-                          val names = mutableListOf<String>()
-                          collectSpeakers(JSONObject(body), names)
-                          if (names.isEmpty()) "Станции в аккаунте не найдены"
-                          else "Станции в аккаунте: " + names.distinct().joinToString(", ")
-                      } catch (e: Exception) {
-                          "Не удалось получить станции из аккаунта (это не мешает работе)"
-                      }
-                      runOnUiThread { stationHint.text = msg }
+              private fun http(method: String, url: String, body: String?, csrf: String?): String {
+                  val c = URL(url).openConnection() as HttpURLConnection
+                  c.requestMethod = method
+                  c.connectTimeout = 10000
+                  c.readTimeout = 10000
+                  c.setRequestProperty("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
+                  c.setRequestProperty("User-Agent", ua)
+                  c.setRequestProperty("Origin", "https://yandex.ru")
+                  c.setRequestProperty("Referer", "https://yandex.ru/quasar")
+                  if (csrf != null) c.setRequestProperty("x-csrf-token", csrf)
+                  if (body != null) {
+                      c.doOutput = true
+                      c.setRequestProperty("Content-Type", "application/json")
+                      c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                   }
+                  val code = c.responseCode
+                  val stream = if (code in 200..299) c.inputStream else c.errorStream
+                  val text = stream?.bufferedReader()?.readText() ?: ""
+                  if (code !in 200..299) throw RuntimeException("HTTP " + code + " " + text.take(150))
+                  return text
               }
 
-              private fun collectSpeakers(o: Any?, out: MutableList<String>) {
+              private fun csrfToken(): String {
+                  val html = http("GET", "https://yandex.ru/quasar", null, null)
+                  val m = Regex("\"csrfToken2\":\"(.+?)\"").find(html)
+                      ?: throw RuntimeException("не удалось получить токен (войдите заново)")
+                  return m.groupValues[1]
+              }
+
+              private fun collectSpeakers(o: Any?, out: MutableList<Pair<String, String>>) {
                   when (o) {
                       is JSONObject -> {
                           val type = o.optString("type", "")
-                          if (type.contains("smart_speaker") && o.has("name")) out.add(o.optString("name"))
+                          if (type.contains("smart_speaker") && o.has("id")) {
+                              out.add(Pair(o.optString("name", "Станция"), o.optString("id")))
+                          }
                           val keys = o.keys()
                           while (keys.hasNext()) collectSpeakers(o.opt(keys.next()), out)
                       }
@@ -373,57 +582,85 @@ jobs:
                   }
               }
 
-              // ---------- Bluetooth ----------
-
-              private fun isStation(n: String): Boolean {
-                  val s = n.lowercase()
-                  return s.contains("станц") || s.contains("yandex") || s.contains("яндекс") || s.contains("station")
+              private fun loadStations() {
+                  stationHint.text = "Ищу станции в аккаунте…"
+                  thread {
+                      var list = listOf<Pair<String, String>>()
+                      val msg = try {
+                          val body = http("GET", "https://iot.quasar.yandex.ru/m/user/devices", null, null)
+                          val found = mutableListOf<Pair<String, String>>()
+                          collectSpeakers(JSONObject(body), found)
+                          list = found.distinctBy { it.second }
+                          if (list.isEmpty()) "Станции в аккаунте не найдены — звук пойдёт с телефона"
+                          else "Найдено станций: " + list.size
+                      } catch (e: Exception) {
+                          "Не удалось получить станции: " + e.message
+                      }
+                      runOnUiThread {
+                          stations = list
+                          stationSpinner.adapter = ArrayAdapter(
+                              this, android.R.layout.simple_spinner_dropdown_item, list.map { it.first }
+                          )
+                          stationHint.text = msg
+                          updateMode()
+                      }
+                  }
               }
 
-              private fun refreshBonded() {
-                  if (Build.VERSION.SDK_INT >= 31 &&
-                      checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-                  ) {
-                      requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
+              // ---------- говорим ----------
+
+              private fun say(text: String) {
+                  if (text.isBlank()) {
+                      toast("Введите, что сказать")
                       return
                   }
-                  val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
-                  if (adapter == null || !adapter.isEnabled) {
-                      btStatus.text = "Bluetooth выключен — включите его на телефоне"
-                      setSpinner(emptyList())
-                      return
+                  val v = voices[selected]
+                  val st = currentStation()
+                  if (st != null) sayOnStation(st, v, text) else sayOnPhone(v, text)
+              }
+
+              private fun sayOnStation(st: Pair<String, String>, v: Voice, text: String) {
+                  val clean = text.trim().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                  val phrase = if (v.effect.isEmpty()) clean
+                  else "<speaker effect=\"" + v.effect + "\">" + clean + "<speaker effect=\"-\">"
+                  status.text = "Отправляю на «" + st.first + "»…"
+                  thread {
+                      var failed = false
+                      val msg = try {
+                          val csrf = csrfToken()
+                          val state = JSONObject()
+                              .put("instance", "phrase_action")
+                              .put("value", phrase)
+                          val action = JSONObject()
+                              .put("type", "devices.capabilities.quasar.server_action")
+                              .put("state", state)
+                          val body = JSONObject().put("actions", JSONArray().put(action)).toString()
+                          val r = http(
+                              "POST",
+                              "https://iot.quasar.yandex.ru/m/v3/user/devices/" + st.second + "/actions",
+                              body,
+                              csrf
+                          )
+                          if (JSONObject(r).optString("status") == "ok") {
+                              "✅ Алиса говорит на «" + st.first + "»"
+                          } else {
+                              failed = true
+                              "Ответ Яндекса: " + r.take(150)
+                          }
+                      } catch (e: Exception) {
+                          failed = true
+                          "Ошибка: " + e.message
+                      }
+                      runOnUiThread {
+                          status.text = if (failed) msg + "\nГоворю с телефона." else msg
+                          if (failed) sayOnPhone(v, text)
+                      }
                   }
-                  val names = try {
-                      adapter.bondedDevices.map { it.name ?: it.address }
-                  } catch (e: SecurityException) {
-                      emptyList()
-                  }
-                  setSpinner(names.sortedByDescending { isStation(it) })
-                  updateBtStatus()
               }
-
-              override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-                  if (requestCode == 1) refreshBonded()
-              }
-
-              private fun setSpinner(list: List<String>) {
-                  stationSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, list)
-              }
-
-              private fun updateBtStatus() {
-                  val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                  val bt = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                      .firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
-                  btStatus.text = if (bt != null) "✅ Звук идёт на: " + bt.productName
-                  else "⚠️ Bluetooth-колонка не подключена"
-              }
-
-              // ---------- Голос ----------
 
               private fun initTts() {
-                  tts = TextToSpeech(this) { status ->
-                      if (status == TextToSpeech.SUCCESS) {
+                  tts = TextToSpeech(this) { st ->
+                      if (st == TextToSpeech.SUCCESS) {
                           val r = tts?.setLanguage(Locale("ru", "RU"))
                           if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
                               toast("Установите русский язык в настройках синтеза речи (Google)")
@@ -435,23 +672,16 @@ jobs:
                                   .build()
                           )
                           ttsReady = true
-                      } else {
-                          toast("Не удалось запустить синтез речи")
                       }
                   }
               }
 
-              private fun speak(text: String) {
+              private fun sayOnPhone(v: Voice, text: String) {
                   val t = tts
                   if (t == null || !ttsReady) {
                       toast("Синтез речи ещё не готов, попробуйте через секунду")
                       return
                   }
-                  if (text.isBlank()) {
-                      toast("Введите, что сказать")
-                      return
-                  }
-                  val v = voices[(voiceGroup.checkedRadioButtonId - 100).coerceIn(0, voices.size - 1)]
                   if (v.maxVolume) {
                       val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                       am.setStreamVolume(AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0)
@@ -468,10 +698,11 @@ jobs:
                       t.setSpeechRate(v.rate)
                       val params = Bundle().apply {
                           putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, v.volume)
-               }
+                      }
                       t.speak(chunk, TextToSpeech.QUEUE_ADD, params, "u$i")
                       if (v.gapMs > 0) t.playSilentUtterance(v.gapMs, TextToSpeech.QUEUE_ADD, "g$i")
                   }
+                  status.text = "📱 Говорю с телефона"
               }
 
               private fun listen() {
@@ -494,7 +725,7 @@ jobs:
                       val said = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
                       if (!said.isNullOrBlank()) {
                           input.setText(said)
-                          speak(said)
+                          say(said)
                       }
                   }
               }
@@ -509,13 +740,4 @@ jobs:
         with:
           name: YandexVoice-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Publish APK in Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "build-${{ github.run_number }}" \
-            app/build/outputs/apk/debug/app-debug.apk \
-            --title "Яндекс Голос #${{ github.run_number }}" \
-            --notes "Скачайте app-debug.apk и установите на телефон."
-            
+          
